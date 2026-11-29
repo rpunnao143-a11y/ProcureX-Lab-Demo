@@ -1,3 +1,4 @@
+
 package com.procurex.service;
 
 import com.procurex.entity.Bid;
@@ -7,6 +8,7 @@ import com.procurex.entity.Role;
 import com.procurex.entity.Tender;
 import com.procurex.entity.TenderStatus;
 import com.procurex.entity.User;
+import com.procurex.event.BidDecisionEmailEvent;
 import com.procurex.repository.BidRepository;
 import com.procurex.repository.NotificationRepository;
 import com.procurex.repository.TenderRepository;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -53,7 +56,7 @@ class BidServiceTest {
     private NotificationRepository notificationRepository;
 
     @Mock
-    private EmailService emailService;
+    private ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
     private BidService bidService;
@@ -233,8 +236,8 @@ class BidServiceTest {
 
         assertEquals(BidStatus.ACCEPTED, decided.getStatus());
         verify(notificationRepository).save(any(Notification.class));
-        verify(emailService).sendBidDecisionEmail(
-                bidder.getEmail(), bidder.getName(), openTender.getTitle(), "ACCEPTED");
+        verify(eventPublisher).publishEvent(any(BidDecisionEmailEvent.class));
+
         var lockOrder = inOrder(bidRepository, tenderRepository);
         lockOrder.verify(bidRepository).findTenderIdById(BID_ID);
         lockOrder.verify(tenderRepository).findByIdForUpdate(TENDER_ID);
@@ -250,8 +253,7 @@ class BidServiceTest {
 
         assertEquals(BidStatus.REJECTED, decided.getStatus());
         verify(notificationRepository).save(any(Notification.class));
-        verify(emailService).sendBidDecisionEmail(
-                bidder.getEmail(), bidder.getName(), openTender.getTitle(), "REJECTED");
+        verify(eventPublisher).publishEvent(any(BidDecisionEmailEvent.class));
     }
 
     @Test
@@ -385,7 +387,8 @@ class BidServiceTest {
         Bid bidderABid = bidOwnedBy(21L, bidder);
         Bid bidderBBid = bidOwnedBy(22L, otherBidder);
         when(userRepository.findByEmail(bidder.getEmail())).thenReturn(Optional.of(bidder));
-        when(bidRepository.findOwnedBidsByBidderId(bidder.getId())).thenReturn(List.of(bidderABid));
+       // Simulates a broad/incorrect repository result to ensure the service remains the
+// authoritative ownership boundary before the API serializes private bid fields. when(bidRepository.findOwnedBidsByBidderId(bidder.getId())).thenReturn(List.of(bidderABid));
 
         List<Bid> result = bidService.getBidsByUserEmail(bidder.getEmail());
 
@@ -405,8 +408,6 @@ class BidServiceTest {
         rachitBid88.setStatus(BidStatus.REJECTED);
         rahulBid117.setAmount(new BigDecimal("451000.00"));
         when(userRepository.findByEmail(bidder.getEmail())).thenReturn(Optional.of(bidder));
-        // Simulates a broad/incorrect repository result to ensure the service remains the
-        // authoritative ownership boundary before the API serializes private bid fields.
         when(bidRepository.findOwnedBidsByBidderId(bidder.getId()))
                 .thenReturn(List.of(rachitBid87, rachitBid88, rahulBid117));
 

@@ -1,6 +1,7 @@
 
 package com.procurex.service;
 
+import com.procurex.event.BidDecisionEmailEvent;
 import com.procurex.entity.Bid;
 import com.procurex.entity.BidStatus;
 import com.procurex.entity.Notification;
@@ -15,10 +16,8 @@ import com.procurex.repository.TenderRepository;
 import com.procurex.repository.UserRepository;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.mail.MailException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,13 +28,12 @@ import java.util.List;
 @Service
 public class BidService {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(BidService.class);
-
     private final BidRepository bidRepository;
     private final TenderRepository tenderRepository;
     private final UserRepository userRepository;
     private final NotificationRepository notificationRepository;
     private final EmailService emailService;
+    private final ApplicationEventPublisher eventPublisher;
 
     // Main constructor used by Spring
     @Autowired
@@ -44,13 +42,15 @@ public class BidService {
             TenderRepository tenderRepository,
             UserRepository userRepository,
             NotificationRepository notificationRepository,
-            EmailService emailService) {
+            EmailService emailService,
+            ApplicationEventPublisher eventPublisher) {
 
         this.bidRepository = bidRepository;
         this.tenderRepository = tenderRepository;
         this.userRepository = userRepository;
         this.notificationRepository = notificationRepository;
         this.emailService = emailService;
+        this.eventPublisher = eventPublisher;
     }
 
     // Compatibility constructor for existing tests
@@ -64,6 +64,7 @@ public class BidService {
         this.userRepository = userRepository;
         this.notificationRepository = null;
         this.emailService = null;
+        this.eventPublisher = null;
     }
 
     @Transactional
@@ -116,9 +117,8 @@ public class BidService {
                     "Only bidders can view their own bids");
         }
 
-        // Keep the ownership boundary here as well as in the repository query.
-        // This prevents a malformed/broadened repository result from reaching a bidder.
-        return bidRepository.findOwnedBidsByBidderId(bidder.getId()).stream()
+        return bidRepository.findOwnedBidsByBidderId(bidder.getId())
+                .stream()
                 .filter(bid -> bid.getBidder() != null
                         && bidder.getId().equals(bid.getBidder().getId()))
                 .toList();
@@ -136,8 +136,8 @@ public class BidService {
         Long tenderId = getBidTenderId(bidId);
         Tender originalTender = getTenderForUpdate(tenderId);
         Bid bid = getBidForUpdate(bidId);
-        validateBidTender(bid, originalTender);
 
+        validateBidTender(bid, originalTender);
         checkBidOwnership(bid, currentUser);
 
         if (bid.getStatus() != BidStatus.PENDING) {
@@ -157,6 +157,7 @@ public class BidService {
             validateCompanyName(companyName);
             bid.setBidderName(companyName.trim());
         }
+
         bid.setAmount(amount);
 
         return bidRepository.save(bid);
@@ -169,8 +170,8 @@ public class BidService {
         Long tenderId = getBidTenderId(bidId);
         Tender originalTender = getTenderForUpdate(tenderId);
         Bid bid = getBidForUpdate(bidId);
-        validateBidTender(bid, originalTender);
 
+        validateBidTender(bid, originalTender);
         checkBidOwnership(bid, currentUser);
 
         if (bid.getStatus() != BidStatus.PENDING) {
@@ -198,13 +199,16 @@ public class BidService {
 
         Long tenderId = getBidTenderId(bidId);
         Tender tender = getTenderForUpdate(tenderId);
+
         List<Bid> tenderBids =
                 bidRepository.findByTenderIdForUpdate(tenderId);
+
         Bid bid = tenderBids.stream()
                 .filter(candidate -> bidId.equals(candidate.getId()))
                 .findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Bid not found with ID: " + bidId));
+
         validateBidTender(bid, tender);
 
         if (tender.getStatus() == TenderStatus.AWARDED) {
@@ -279,29 +283,18 @@ public class BidService {
             notificationRepository.save(notification);
         }
 
-        // Send email notification to bidder
+        // Send email only after the database transaction commits
         if (savedBid.getBidder() != null
-                && emailService != null) {
+                && eventPublisher != null) {
 
-            try {
-                String bidderEmail =
-                        savedBid.getBidder().getEmail();
-
-                String bidderName =
-                        savedBid.getBidder().getName();
-
-                emailService.sendBidDecisionEmail(
-                        bidderEmail,
-                        bidderName,
-                        tenderTitle,
-                        decision.name()
-                );
-
-            } catch (MailException ex) {
-                LOGGER.warn(
-                        "Bid decision email delivery failed; the bid decision remains saved ({}).",
-                        ex.getClass().getSimpleName());
-            }
+            eventPublisher.publishEvent(
+                    new BidDecisionEmailEvent(
+                            savedBid.getBidder().getEmail(),
+                            savedBid.getBidder().getName(),
+                            tenderTitle,
+                            decision.name()
+                    )
+            );
         }
 
         return savedBid;
@@ -326,9 +319,12 @@ public class BidService {
     }
 
     private void validateCompanyName(String companyName) {
+
         if (companyName == null || companyName.isBlank()) {
-            throw new IllegalArgumentException("Company name is required.");
+            throw new IllegalArgumentException(
+                    "Company name is required.");
         }
+
         if (companyName.length() > 150) {
             throw new IllegalArgumentException(
                     "Company name must not exceed 150 characters.");
@@ -336,6 +332,7 @@ public class BidService {
     }
 
     private Bid getBidForUpdate(Long bidId) {
+
         return bidRepository.findByIdForUpdate(bidId)
                 .orElseThrow(() ->
                         new ResourceNotFoundException(
@@ -343,6 +340,7 @@ public class BidService {
     }
 
     private Long getBidTenderId(Long bidId) {
+
         return bidRepository.findTenderIdById(bidId)
                 .orElseThrow(() ->
                         new ResourceNotFoundException(
@@ -350,6 +348,7 @@ public class BidService {
     }
 
     private void validateBidTender(Bid bid, Tender tender) {
+
         if (bid.getTender() == null
                 || !tender.getId().equals(bid.getTender().getId())) {
             throw new IllegalArgumentException(
@@ -366,6 +365,7 @@ public class BidService {
     }
 
     private Tender getTenderForUpdate(Long tenderId) {
+
         return tenderRepository.findByIdForUpdate(tenderId)
                 .orElseThrow(() ->
                         new ResourceNotFoundException(
